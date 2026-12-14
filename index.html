@@ -188,11 +188,11 @@ function draw(parts,key,chars,title){
 // 音色：[各泛音強度, 起音秒數, 尾音保留比例]
 const SAW=Array.from({length:20},(_,i)=>1/(i+1));
 const TIMBRES={
-  '柔和電子音':[[1,0,.11,0,.04],.015,.32],
-  '鋼琴風':[[1,.5,.25,.12,.06],.005,.08],
+  '木琴':[[1,.01],.001,.2],
+  '柔和電子音':[[1,0,.1,0,.04],.1,.5],
+  '鋼琴風':[[1,.5,.27,.1,.06,.01],.005,.08],
   '風琴':[[1,.8,.5,.4,0,.2,0,.2],.03,.9],
-  '笛子':[[1,.15,.05],.07,.8],
-  '音樂盒':[[1,0,0,.4,0,0,0,.15],.002,.02]
+  '笛子':[[1,.15,.05],.07,.8]
 };
 // 直接逐點計算波形，不依賴瀏覽器的振盪器與濾波器，各裝置結果一致
 const SR=44100,SIZE=2048;
@@ -285,7 +285,7 @@ $('go').onclick=async()=>{
     const c=han();name=$('name').value.trim()||'score';
     $('msg').textContent='產生中…';await new Promise(r=>setTimeout(r,30));
     if(url)URL.revokeObjectURL(url);
-    sound=synth(parts,key);url=URL.createObjectURL(toWav(sound));$('player').src=url;
+    sound=synth(parts,key);url=URL.createObjectURL(toWav(sound));//$('player').src=url;
     pages=draw(parts,key,c.length===py.length?c:py,name);
     pages.forEach(c=>c.onclick=()=>c.classList.toggle('big'));
     $('pages').replaceChildren(...pages);$('out').hidden=false;$('msg').textContent='';
