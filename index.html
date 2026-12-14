@@ -63,29 +63,60 @@ function syllable(s){
   if(ym==='ung')ym='ong';
   return{sheng:SHENG[sm]||[1],yun:YUN[ym]||YUN[ym[ym.length-1]]||[1],tone:TONE[(s.match(/\d$/)||[''])[0]]};
 }
-const L='CDEFGAB',mod=n=>(n%7+7)%7;
-function compose(syls,tonic,mode){
-  const t=L.indexOf(tonic[0]);
-  const deg=p=>mod(p-t)+1;
+const L='CDEFGAB',mod=(n,N)=>(n%N+N)%N;
+// 音高序號 p = 八度×音階音數＋第幾音
+function pitchOf(p,key){
+  const N=key.notes.length,nt=key.notes[mod(p,N)];
+  return{...nt,oct:Math.floor(p/N)+(nt.l<key.notes[0].l?1:0)};
+}
+const SEMI=[0,2,4,5,7,9,11];
+// 土耳其 makam：[音名序號, 由 C 起算的 koma 數（一個八度 53）, 譜上記號]
+const MAKAM={
+  'Makam Rast（主音 G）':[[4,31],[5,40],[6,48,'♭1'],[0,0],[1,9],[2,18],[3,26,'♯4']],
+  'Makam Uşşak（主音 A）':[[5,40],[6,48,'♭1'],[0,0],[1,9],[2,18],[3,22],[4,31]],
+  'Makam Hüseyni（主音 A）':[[5,40],[6,48,'♭1'],[0,0],[1,9],[2,18],[3,26,'♯4'],[4,31]],
+  'Makam Hicaz（主音 A）':[[5,40],[6,45,'♭4'],[0,4,'♯4'],[1,9],[2,18],[3,26,'♯4'],[4,31]]
+};
+function scaleInfo(tonic,mode){
+  if(MAKAM[mode]){
+    // a 為相對十二平均律本位音的半音偏移（可為小數）；以 A=440 為基準
+    const notes=MAKAM[mode].map(([l,c,mark])=>({l,a:(c-40)*12/53+9-SEMI[l],mark}));
+    return{spec:'C',notes,legend:'　♭1＝降 1 koma，♯4＝升 4 koma'};
+  }
+  if(mode==='自訂'){
+    const notes=$('custom').value.trim().replace(/♯/g,'#').replace(/♭/g,'b').split(/[\s,，、]+/).map(x=>{
+      const m=x.match(/^([A-Ga-g])(##|bb|#|b)?$/);
+      if(!m)throw Error('看不懂的音名：'+x);
+      return{l:L.indexOf(m[1].toUpperCase()),a:{'##':2,'#':1,bb:-2,b:-1}[m[2]]||0};
+    });
+    const pc=n=>SEMI[n.l]+n.a,rel=notes.map(n=>mod(pc(n)-pc(notes[0]),12));
+    if(notes.length!==7||rel.some((v,i)=>i&&v<=rel[i-1]))throw Error('請輸入剛好 7 個音，由低到高且不重複。');
+    return{spec:'C',notes,marks:true};
+  }
+  const k=keyInfo(tonic,mode),t=L.indexOf(tonic[0]);
+  return{spec:k.spec,notes:SEMI.map((_,i)=>({l:(t+i)%7,a:k.alter[(t+i)%7]}))};
+}
+function compose(syls,N){
+  const deg=p=>mod(p,N)+1;
   // 同 music21：音級移動後仍落在主音起算的同一個八度
-  const move=(p,d)=>{if(!d)return p;const a=deg(p)-1;return p+mod(a+d-Math.sign(d))-a};
+  const move=(p,d)=>{if(!d)return p;const a=deg(p)-1;return p+mod(a+d-Math.sign(d),N)-a};
   const yun=[],sheng=[],tone=[];
-  let lt=21+t,ls=28+t,ly=35+t,si=1,yi=1;
+  let lt=3*N,ls=4*N,ly=5*N,si=1,yi=1;
   const add=(part,p,d)=>part.push({p,d});
   for(const s of syls){
     add(tone,lt,4);lt=move(lt,s.tone);
     const sm=Math.max(...s.sheng);
-    if(si===1&&sm+deg(ls)>=7)si=-1;else if(si===-1&&deg(ls)-sm<=0)si=1;
+    if(si===1&&sm+deg(ls)>=N)si=-1;else if(si===-1&&deg(ls)-sm<=0)si=1;
     if(s.sheng.length===1){add(sheng,ls,4);ls=move(ls,s.sheng[0]*si)}
     else{const b=ls;for(const d of s.sheng){add(sheng,ls,2);ls=move(b,d*si)}}
     const ym=Math.max(...s.yun);
-    if(yi===1&&ym+deg(ly)>=7)yi=-1;else if(yi===-1&&deg(ly)-ym<0)yi=1;
+    if(yi===1&&ym+deg(ly)>=N)yi=-1;else if(yi===-1&&deg(ly)-ym<0)yi=1;
     if(s.yun.length===1){add(yun,ly,4);ly=move(ly,s.yun[0]*yi)}
     else{const b=ly,len=s.yun.length===2?2:1;for(const d of s.yun){add(yun,ly,len);ly=move(b,d*yi)}}
   }
   // 結尾長音；原程式在字數為 4 的倍數時會少一拍，這裡改為全音符
   const end=[16,12,8,12][syls.length%4];
-  add(tone,21+t,end);add(sheng,28+t,end);add(yun,35+t,end);
+  add(tone,3*N,end);add(sheng,4*N,end);add(yun,5*N,end);
   return[yun,sheng,tone];
 }
 const OFFSET={major:0,minor:-3,dorian:-2,phrygian:-4,lydian:1,mixolydian:-1,aeolian:-3,locrian:-5};
@@ -115,7 +146,7 @@ function draw(parts,key,chars,title){
       const r=new V.Renderer(c,V.Renderer.Backends.CANVAS);ctx=r.getContext();const g=c.getContext('2d');g.scale(2,2);
       g.fillStyle='#fff';g.fillRect(0,0,1000,1414);g.fillStyle='#000';
       g.save();g.textAlign='center';g.font='bold 28px serif';g.fillText(title,500,55);
-      g.font='14px serif';g.fillText('♩= 80　第 '+pages.length+' 頁',500,85);g.restore();
+      g.font='14px serif';g.fillText('♩= 80　第 '+pages.length+' 頁'+(key.legend||''),500,85);g.restore();
     }
     const g=pages[pages.length-1].getContext('2d');
     for(let k=0;k<2&&m+k<ms[0].length;k++){
@@ -123,10 +154,16 @@ function draw(parts,key,chars,title){
       const staves=clefs.map((clef,i)=>{const s=new V.Stave(x,y+i*90,w);if(!k)s.addClef(clef).addKeySignature(key.spec);return s});
       const start=Math.max(...staves.map(s=>s.getNoteStartX()));
       const notes=ms.map((part,i)=>part[m+k].map(o=>{
-        const[dur,dot]=DUR[o.d];
+        const[dur,dot]=DUR[o.d],x=o.rest?null:pitchOf(o.p,key);
         const n=new V.StaveNote({clef:clefs[i],duration:dur+(o.rest?'r':''),dots:dot||0,
-          keys:[o.rest?(i===2?'d/3':'b/4'):L[mod(o.p)].toLowerCase()+'/'+Math.floor(o.p/7)]});
+          keys:[o.rest?(i===2?'d/3':'b/4'):L[x.l].toLowerCase()+'/'+x.oct]});
         if(dot)V.Dot.buildAndAttach([n],{all:true});
+        // 自訂音階不用調號，直接在音符上標升降
+        if(x&&key.marks){
+          const mixed=key.notes.some(y=>y.l===x.l&&y.a!==x.a);
+          const sign={'-2':'bb','-1':'b',1:'#',2:'##'}[x.a]||(mixed?'n':null);
+          if(sign)n.addModifier(new V.Accidental(sign),0);
+        }
         n.o=o;return n}));
       const voices=notes.map(n=>new V.Voice({num_beats:4,beat_value:4}).setStrict(false).addTickables(n));
       const f=new V.Formatter();voices.forEach(v=>f.joinVoices([v]));f.format(voices,x+w-start-15);
@@ -137,6 +174,11 @@ function draw(parts,key,chars,title){
         if(n.o.from){new V.StaveTie({last_note:n,first_indices:[0],last_indices:[0]}).setContext(ctx).draw()}
         if(n.o.to){new V.StaveTie({first_note:n,first_indices:[0],last_indices:[0]}).setContext(ctx).draw()}
       }));
+      g.font='13px serif';
+      notes.forEach((list,i)=>list.forEach(n=>{
+        const mark=!n.o.rest&&!n.o.from&&pitchOf(n.o.p,key).mark;
+        if(mark)g.fillText(mark,n.getAbsoluteX()-4,y+i*90+30);
+      }));
       // 歌詞：每個四分音符對應一字
       notes[2].forEach(n=>{if(word<chars.length){g.font='18px serif';g.fillText(chars[word++],n.getAbsoluteX(),y+288)}});
     }
@@ -144,6 +186,7 @@ function draw(parts,key,chars,title){
   return pages;
 }
 // 音色：[各泛音強度, 起音秒數, 尾音保留比例]
+const SAW=Array.from({length:20},(_,i)=>1/(i+1));
 const TIMBRES={
   '柔和電子音':[[1,0,.11,0,.04],.015,.32],
   '鋼琴風':[[1,.5,.25,.12,.06],.005,.08],
@@ -151,27 +194,60 @@ const TIMBRES={
   '笛子':[[1,.15,.05],.07,.8],
   '音樂盒':[[1,0,0,.4,0,0,0,.15],.002,.02]
 };
-async function synth(parts){
-  const q=60/80/4,rate=22050,len=Math.max(...parts.map(p=>p.reduce((a,n)=>a+n.d,0)));
-  const ac=new(window.OfflineAudioContext||window.webkitOfflineAudioContext)(1,Math.ceil((len*q+.5)*rate),rate);
-  return{ac,play:key=>{
-    parts.forEach((part,i)=>{let t=0;for(const n of part){
-      const midi=12*(Math.floor(n.p/7)+1)+[0,2,4,5,7,9,11][mod(n.p)]+key.alter[mod(n.p)];
-      const o=ac.createOscillator(),g=ac.createGain(),dur=n.d*q;
-      const[harm,attack,sus]=TIMBRES[$('timbre').value];
-      o.setPeriodicWave(ac.createPeriodicWave(new Float32Array(harm.length+1),new Float32Array([0,...harm])));o.frequency.value=440*2**((midi-69)/12);
-      g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.25,t+attack);
-      g.gain.exponentialRampToValueAtTime(.25*sus,t+dur*.9);g.gain.linearRampToValueAtTime(0,t+dur);
-      o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur);t+=dur}});
-    return new Promise(res=>{ac.oncomplete=e=>res(e.renderedBuffer);ac.startRendering()});
-  }};
+// 直接逐點計算波形，不依賴瀏覽器的振盪器與濾波器，各裝置結果一致
+const SR=44100,SIZE=2048;
+function synth(parts,key){
+  const q=60/80/4,len=Math.max(...parts.map(p=>p.reduce((a,n)=>a+n.d,0)));
+  const out=new Float32Array(Math.ceil((len*q+.5)*SR));
+  const chosen=TIMBRES[$('timbre').value];
+  parts.forEach((part,i)=>{
+    const[harm,attack,sus,fx={}]=Array.isArray(chosen[0][0])?chosen[i]:chosen;
+    const cache=new Map();
+    const table=f=>{
+      if(cache.has(f))return cache.get(f);
+      const w=new Float32Array(SIZE+1);
+      for(let h=0;h<harm.length&&f*(h+1)<SR*.45;h++){
+        let amp=harm[h];const hf=f*(h+1);
+        // 母音／琴身共鳴：依頻率調整各泛音強度
+        if(fx.formants)amp*=fx.formants.reduce((v,[F,Q,level])=>v+level/Math.hypot(1,Q*(hf/F-F/hf)),0);
+        for(let j=0;j<=SIZE;j++)w[j]+=amp*Math.sin(2*Math.PI*(h+1)*j/SIZE);
+      }
+      const max=w.reduce((m,v)=>Math.max(m,Math.abs(v)),0)||1;
+      for(let j=0;j<=SIZE;j++)w[j]/=max;
+      cache.set(f,w);return w;
+    };
+    const detunes=fx.chorus?[-11,0,11]:[0],peak=.25/Math.sqrt(detunes.length);
+    let start=0;
+    for(const n of part){
+      const x=pitchOf(n.p,key),freq=440*2**((12*(x.oct+1)+SEMI[x.l]+x.a-69)/12);
+      const w=table(freq),dur=n.d*q,first=Math.round(start*SR),count=Math.round(dur*SR),hold=dur*.9;
+      for(const cents of detunes){
+        let phase=0,step=0;
+        for(let k=0;k<count;k++){
+          const t=k/SR;
+          if(k%32===0){
+            const c=cents+(fx.slide||0)*Math.max(0,1-t/.07)+(fx.vibrato||0)*Math.sin(2*Math.PI*(5.5+cents/40)*t);
+            step=freq*2**(c/1200)*SIZE/SR;
+          }
+          const env=t<attack?t/attack:t<hold?sus**((t-attack)/(hold-attack)):sus*Math.max(0,(dur-t)/(dur-hold));
+          const j=phase|0;
+          out[first+k]+=peak*env*(w[j]+(w[j+1]-w[j])*(phase-j));
+          phase+=step;if(phase>=SIZE)phase-=SIZE;
+        }
+      }
+      start+=dur;
+    }
+  });
+  const max=out.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+  if(max)for(let k=0;k<out.length;k++)out[k]*=.8/max;
+  return out;
 }
 function toWav(buf){
-  const d=buf.getChannelData(0),v=new DataView(new ArrayBuffer(44+d.length*2));
+  const d=buf,v=new DataView(new ArrayBuffer(44+d.length*2));
   const str=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
   str(0,'RIFF');v.setUint32(4,36+d.length*2,true);str(8,'WAVEfmt ');
   v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
-  v.setUint32(24,buf.sampleRate,true);v.setUint32(28,buf.sampleRate*2,true);
+  v.setUint32(24,SR,true);v.setUint32(28,SR*2,true);
   v.setUint16(32,2,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,d.length*2,true);
   d.forEach((s,i)=>v.setInt16(44+i*2,Math.max(-1,Math.min(1,s))*32767,true));
   return new Blob([v],{type:'audio/wav'});
@@ -183,7 +259,8 @@ function fill(){
   $('py').value=c?pinyinPro.pinyin(c,{toneType:'num',type:'array',v:true,toneSandhi:false}).map(s=>s.replace('0','5')).join(' '):'';
 }
 'C C# Db D Eb E F F# Gb G Ab A Bb B'.split(' ').forEach(x=>$('tonic').add(new Option(x)));
-Object.keys(OFFSET).forEach(x=>$('mode').add(new Option(x)));
+[...Object.keys(OFFSET),...Object.keys(MAKAM),'自訂'].forEach(x=>$('mode').add(new Option(x)));
+$('mode').onchange=()=>{const v=$('mode').value;$('customBox').hidden=v!=='自訂';$('tonic').disabled=v==='自訂'||!!MAKAM[v]};
 Object.keys(TIMBRES).forEach(x=>$('timbre').add(new Option(x)));
 $('text').oninput=fill;fill();
 let pages=[],url,name,sound,actx,source;
@@ -194,7 +271,8 @@ $('play').onclick=async()=>{
     if(navigator.audioSession)navigator.audioSession.type='playback';
     actx=actx||new(window.AudioContext||window.webkitAudioContext)();
     await actx.resume();
-    source=actx.createBufferSource();source.buffer=sound;source.connect(actx.destination);
+    const buf=actx.createBuffer(1,sound.length,SR);buf.getChannelData(0).set(sound);
+    source=actx.createBufferSource();source.buffer=buf;source.connect(actx.destination);
     source.onended=stop;source.start();$('play').textContent='■ 停止';
   }catch(e){source=null;$('msg').textContent='無法播放：'+e.message}
 };
@@ -203,14 +281,14 @@ $('go').onclick=async()=>{
   try{
     const py=$('py').value.toLowerCase().replace(/ü/g,'v').match(/[a-z]+\d?/g);
     if(!py)throw Error('請先輸入中文字。');
-    const key=keyInfo($('tonic').value,$('mode').value),parts=compose(py.map(syllable),$('tonic').value,$('mode').value);
+    const key=scaleInfo($('tonic').value,$('mode').value),parts=compose(py.map(syllable),key.notes.length);
     const c=han();name=$('name').value.trim()||'score';
-    const audio=await synth(parts);
+    $('msg').textContent='產生中…';await new Promise(r=>setTimeout(r,30));
     if(url)URL.revokeObjectURL(url);
-    sound=await audio.play(key);url=URL.createObjectURL(toWav(sound));
+    sound=synth(parts,key);url=URL.createObjectURL(toWav(sound));$('player').src=url;
     pages=draw(parts,key,c.length===py.length?c:py,name);
     pages.forEach(c=>c.onclick=()=>c.classList.toggle('big'));
-    $('pages').replaceChildren(...pages);$('out').hidden=false;
+    $('pages').replaceChildren(...pages);$('out').hidden=false;$('msg').textContent='';
   }catch(e){$('msg').textContent='無法產生：'+e.message}
   $('go').disabled=false;
 };
