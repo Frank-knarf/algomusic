@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>聲韻成樂</title>
+<style>
+:root{color-scheme:light}
+body{margin:0;background:#e4ede8;color:#17322c;font:16px/1.7 system-ui,"Noto Sans TC",sans-serif}
+main{max-width:640px;margin:auto;padding:24px 16px 48px}
+h1{font:700 40px/1.2 "Noto Serif TC",serif;margin:0;letter-spacing:.15em}
+label{display:block;margin-top:16px;font-weight:600}
+input,select,textarea{box-sizing:border-box;width:100%;font:inherit;padding:10px;border:1px solid #7d9a90;border-radius:4px;background:#fff;color:inherit}
+.row{display:flex;gap:12px}.row>label{flex:1}
+button{font:inherit;font-weight:700;width:100%;margin-top:20px;padding:13px;border:0;border-radius:4px;background:#24507a;color:#fff}
+button:disabled{opacity:.5}
+#pages{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+#pages canvas{width:calc(50% - 6px);height:auto;box-shadow:0 1px 6px #0003;cursor:zoom-in}
+#pages canvas.big{width:100%;cursor:zoom-out}
+#msg{color:#9a2f20}
+#qr img,#qr canvas{width:200px;margin:8px 0;box-shadow:none}
+</style>
+</head>
+<body>
+<main>
+<h1>聲韻成樂</h1>
+<p>輸入中文，依聲母、韻母、聲調譜成三聲部樂曲。</p>
+<p id="line" hidden>若無法下載，請點選單改用 Safari 或 Chrome 開啟。</p>
+<label>文字（最多 200 字）<textarea id="text" rows="3">關關雎鳩，在河之洲。窈窕淑女，君子好逑。</textarea></label>
+<label>拼音（數字代表聲調，多音字可在此修改，ü 打 v）<textarea id="py" rows="3"></textarea></label>
+<div class="row">
+<label>調性<select id="tonic"></select></label>
+<label>調式<select id="mode"></select></label>
+</div>
+<label>音色<select id="timbre"></select></label>
+<label>檔名<input id="name" value="聲韻成樂"></label>
+<button id="go">產生樂譜和音檔</button>
+<p id="msg" role="status"></p>
+<div id="out" hidden>
+<button id="play">▶ 播放</button>
+<button id="wav">下載音檔（WAV）</button>
+<button id="pdf">下載樂譜（PDF）</button>
+<div id="pages"></div>
+</div>
+<section id="share" hidden><h2>掃碼使用</h2><div id="qr"></div></section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/vexflow@4.2.2/build/cjs/vexflow.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+// 以下對照表沿用 music_functions.py
+const T=s=>Object.fromEntries(s.split(' ').map(x=>{const[k,v]=x.split(':');return[k,[...v].map(Number)]}));
+const SHENG=T('b:11 p:12 m:13 f:14 d:2 t:3 n:4 l:1 g:31 k:32 h:34 j:21 q:22 x:23 zh:21 ch:22 sh:23 r:24 z:41 c:42 s:43 :1');
+const YUN=T('I:1 a:1232 o:1231 e:12 ai:13 ei:1212 ao:1322 ou:1312 an:11 en:1132 ang:1121 eng:1122 er:1133 i:2 ia:2123 ie:21 iai:2323 iao:2312 iu:23 ian:2132 in:22 iang:2231 ing:2332 u:3 ua:3123 uo:31 uai:3212 ui:32 uan:33 un:3132 uang:3223 ong:3231 v:1222 ve:2321 van:2112 vn:3232 iong:3131');
+const TONE={1:1,2:-3,3:-5,4:-7,5:1,0:1,'':1};
+const MAPS='zhi:zhI chi:chI shi:shI ri:rI zi:zI ci:cI si:sI ju:jv qu:qv xu:xv you:iu wei:ui wen:un wong:ong yi:i wu:u yu:v y:i w:u'.split(' ').map(x=>x.split(':'));
+function syllable(s){
+  for(const[a,b]of MAPS)s=s.split(a).join(b);
+  const sm=s.match(/[^aeiouvywI]{0,2}/)[0];
+  let ym=(s.match(/[aeiouvI]{1,3}[ng]{0,2}/)||['e'])[0];
+  if(ym==='ung')ym='ong';
+  return{sheng:SHENG[sm]||[1],yun:YUN[ym]||YUN[ym[ym.length-1]]||[1],tone:TONE[(s.match(/\d$/)||[''])[0]]};
+}
+const L='CDEFGAB',mod=n=>(n%7+7)%7;
+function compose(syls,tonic,mode){
+  const t=L.indexOf(tonic[0]);
+  const deg=p=>mod(p-t)+1;
+  // 同 music21：音級移動後仍落在主音起算的同一個八度
+  const move=(p,d)=>{if(!d)return p;const a=deg(p)-1;return p+mod(a+d-Math.sign(d))-a};
+  const yun=[],sheng=[],tone=[];
+  let lt=21+t,ls=28+t,ly=35+t,si=1,yi=1;
+  const add=(part,p,d)=>part.push({p,d});
+  for(const s of syls){
+    add(tone,lt,4);lt=move(lt,s.tone);
+    const sm=Math.max(...s.sheng);
+    if(si===1&&sm+deg(ls)>=7)si=-1;else if(si===-1&&deg(ls)-sm<=0)si=1;
+    if(s.sheng.length===1){add(sheng,ls,4);ls=move(ls,s.sheng[0]*si)}
+    else{const b=ls;for(const d of s.sheng){add(sheng,ls,2);ls=move(b,d*si)}}
+    const ym=Math.max(...s.yun);
+    if(yi===1&&ym+deg(ly)>=7)yi=-1;else if(yi===-1&&deg(ly)-ym<0)yi=1;
+    if(s.yun.length===1){add(yun,ly,4);ly=move(ly,s.yun[0]*yi)}
+    else{const b=ly,len=s.yun.length===2?2:1;for(const d of s.yun){add(yun,ly,len);ly=move(b,d*yi)}}
+  }
+  // 結尾長音；原程式在字數為 4 的倍數時會少一拍，這裡改為全音符
+  const end=[16,12,8,12][syls.length%4];
+  add(tone,21+t,end);add(sheng,28+t,end);add(yun,35+t,end);
+  return[yun,sheng,tone];
+}
+const OFFSET={major:0,minor:-3,dorian:-2,phrygian:-4,lydian:1,mixolydian:-1,aeolian:-3,locrian:-5};
+function keyInfo(tonic,mode){
+  const f=[0,2,4,-1,1,3,5][L.indexOf(tonic[0])]+(tonic[1]==='#'?7:tonic[1]==='b'?-7:0)+OFFSET[mode];
+  if(Math.abs(f)>7)throw Error('這個調性的升降記號超過 7 個，請換一個調性或調式。');
+  const alter=[0,0,0,0,0,0,0];
+  for(let i=0;i<Math.abs(f);i++)alter[L.indexOf((f>0?'FCGDAEB':'BEADGCF')[i])]=Math.sign(f);
+  return{spec:'Cb Gb Db Ab Eb Bb F C G D A E B F# C#'.split(' ')[f+7],alter};
+}
+const DUR={16:['w'],12:['h',1],8:['h'],6:['q',1],4:['q'],3:['8',1],2:['8'],1:['16']};
+function measures(notes){
+  const out=[];let pos=0;
+  const put=o=>{(out[pos>>4]=out[pos>>4]||[]).push(o);pos+=o.d};
+  for(const n of notes){let left=n.d,tied=false;
+    while(left){const d=[16,12,8,6,4,3,2,1].find(v=>v<=Math.min(left,16-pos%16));left-=d;put({p:n.p,d,from:tied,to:left>0});tied=true}}
+  while(pos%16){const room=16-pos%16;put({d:[8,4,2,1].find(v=>v<=room),rest:true})}
+  return out;
+}
+function draw(parts,key,chars,title){
+  const V=Vex.Flow,ms=parts.map(measures),pages=[],clefs=['treble','treble','bass'];
+  let ctx,word=0;const open=[null,null,null];
+  for(let m=0;m<ms[0].length;m+=2){
+    const line=(m/2)%4,y=110+line*310;
+    if(!line){
+      const c=document.createElement('canvas');c.width=2000;c.height=2828;pages.push(c);
+      const r=new V.Renderer(c,V.Renderer.Backends.CANVAS);ctx=r.getContext();const g=c.getContext('2d');g.scale(2,2);
+      g.fillStyle='#fff';g.fillRect(0,0,1000,1414);g.fillStyle='#000';
+      g.save();g.textAlign='center';g.font='bold 28px serif';g.fillText(title,500,55);
+      g.font='14px serif';g.fillText('♩= 80　第 '+pages.length+' 頁',500,85);g.restore();
+    }
+    const g=pages[pages.length-1].getContext('2d');
+    for(let k=0;k<2&&m+k<ms[0].length;k++){
+      const x=k?550:40,w=k?410:510;
+      const staves=clefs.map((clef,i)=>{const s=new V.Stave(x,y+i*90,w);if(!k)s.addClef(clef).addKeySignature(key.spec);return s});
+      const start=Math.max(...staves.map(s=>s.getNoteStartX()));
+      const notes=ms.map((part,i)=>part[m+k].map(o=>{
+        const[dur,dot]=DUR[o.d];
+        const n=new V.StaveNote({clef:clefs[i],duration:dur+(o.rest?'r':''),dots:dot||0,
+          keys:[o.rest?(i===2?'d/3':'b/4'):L[mod(o.p)].toLowerCase()+'/'+Math.floor(o.p/7)]});
+        if(dot)V.Dot.buildAndAttach([n],{all:true});
+        n.o=o;return n}));
+      const voices=notes.map(n=>new V.Voice({num_beats:4,beat_value:4}).setStrict(false).addTickables(n));
+      const f=new V.Formatter();voices.forEach(v=>f.joinVoices([v]));f.format(voices,x+w-start-15);
+      const beams=notes.map(n=>V.Beam.generateBeams(n,{groups:[new V.Fraction(1,4)]}));
+      staves.forEach((s,i)=>{s.setNoteStartX(start).setContext(ctx).draw();voices[i].draw(ctx,s);beams[i].forEach(b=>b.setContext(ctx).draw())});
+      if(!k)new V.StaveConnector(staves[0],staves[2]).setType('bracket').setContext(ctx).draw();
+      notes.forEach((list,i)=>list.forEach(n=>{
+        if(n.o.from){new V.StaveTie({last_note:n,first_indices:[0],last_indices:[0]}).setContext(ctx).draw()}
+        if(n.o.to){new V.StaveTie({first_note:n,first_indices:[0],last_indices:[0]}).setContext(ctx).draw()}
+      }));
+      // 歌詞：每個四分音符對應一字
+      notes[2].forEach(n=>{if(word<chars.length){g.font='18px serif';g.fillText(chars[word++],n.getAbsoluteX(),y+288)}});
+    }
+  }
+  return pages;
+}
+// 音色：[各泛音強度, 起音秒數, 尾音保留比例]
+const TIMBRES={
+  '柔和電子音':[[1,0,.11,0,.04],.015,.32],
+  '鋼琴風':[[1,.5,.25,.12,.06],.005,.08],
+  '風琴':[[1,.8,.5,.4,0,.2,0,.2],.03,.9],
+  '笛子':[[1,.15,.05],.07,.8],
+  '音樂盒':[[1,0,0,.4,0,0,0,.15],.002,.02]
+};
+async function synth(parts){
+  const q=60/80/4,rate=22050,len=Math.max(...parts.map(p=>p.reduce((a,n)=>a+n.d,0)));
+  const ac=new(window.OfflineAudioContext||window.webkitOfflineAudioContext)(1,Math.ceil((len*q+.5)*rate),rate);
+  return{ac,play:key=>{
+    parts.forEach((part,i)=>{let t=0;for(const n of part){
+      const midi=12*(Math.floor(n.p/7)+1)+[0,2,4,5,7,9,11][mod(n.p)]+key.alter[mod(n.p)];
+      const o=ac.createOscillator(),g=ac.createGain(),dur=n.d*q;
+      const[harm,attack,sus]=TIMBRES[$('timbre').value];
+      o.setPeriodicWave(ac.createPeriodicWave(new Float32Array(harm.length+1),new Float32Array([0,...harm])));o.frequency.value=440*2**((midi-69)/12);
+      g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.25,t+attack);
+      g.gain.exponentialRampToValueAtTime(.25*sus,t+dur*.9);g.gain.linearRampToValueAtTime(0,t+dur);
+      o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur);t+=dur}});
+    return new Promise(res=>{ac.oncomplete=e=>res(e.renderedBuffer);ac.startRendering()});
+  }};
+}
+function toWav(buf){
+  const d=buf.getChannelData(0),v=new DataView(new ArrayBuffer(44+d.length*2));
+  const str=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  str(0,'RIFF');v.setUint32(4,36+d.length*2,true);str(8,'WAVEfmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,buf.sampleRate,true);v.setUint32(28,buf.sampleRate*2,true);
+  v.setUint16(32,2,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,d.length*2,true);
+  d.forEach((s,i)=>v.setInt16(44+i*2,Math.max(-1,Math.min(1,s))*32767,true));
+  return new Blob([v],{type:'audio/wav'});
+}
+const han=()=>($('text').value.match(/\p{Script=Han}/gu)||[]).slice(0,200);
+function fill(){
+  if(!window.pinyinPro){$('msg').textContent='拼音元件載入失敗，請檢查網路後重新整理。';return}
+  const c=han().join('');
+  $('py').value=c?pinyinPro.pinyin(c,{toneType:'num',type:'array',v:true,toneSandhi:false}).map(s=>s.replace('0','5')).join(' '):'';
+}
+'C C# Db D Eb E F F# Gb G Ab A Bb B'.split(' ').forEach(x=>$('tonic').add(new Option(x)));
+Object.keys(OFFSET).forEach(x=>$('mode').add(new Option(x)));
+Object.keys(TIMBRES).forEach(x=>$('timbre').add(new Option(x)));
+$('text').oninput=fill;fill();
+let pages=[],url,name,sound,actx,source;
+function stop(){if(source){source.onended=null;source.stop();source=null}$('play').textContent='▶ 播放'}
+$('play').onclick=async()=>{
+  if(source)return stop();
+  try{
+    if(navigator.audioSession)navigator.audioSession.type='playback';
+    actx=actx||new(window.AudioContext||window.webkitAudioContext)();
+    await actx.resume();
+    source=actx.createBufferSource();source.buffer=sound;source.connect(actx.destination);
+    source.onended=stop;source.start();$('play').textContent='■ 停止';
+  }catch(e){source=null;$('msg').textContent='無法播放：'+e.message}
+};
+$('go').onclick=async()=>{
+  stop();$('msg').textContent='';$('go').disabled=true;$('out').hidden=true;
+  try{
+    const py=$('py').value.toLowerCase().replace(/ü/g,'v').match(/[a-z]+\d?/g);
+    if(!py)throw Error('請先輸入中文字。');
+    const key=keyInfo($('tonic').value,$('mode').value),parts=compose(py.map(syllable),$('tonic').value,$('mode').value);
+    const c=han();name=$('name').value.trim()||'score';
+    const audio=await synth(parts);
+    if(url)URL.revokeObjectURL(url);
+    sound=await audio.play(key);url=URL.createObjectURL(toWav(sound));
+    pages=draw(parts,key,c.length===py.length?c:py,name);
+    pages.forEach(c=>c.onclick=()=>c.classList.toggle('big'));
+    $('pages').replaceChildren(...pages);$('out').hidden=false;
+  }catch(e){$('msg').textContent='無法產生：'+e.message}
+  $('go').disabled=false;
+};
+$('wav').onclick=()=>{const a=document.createElement('a');a.href=url;a.download=name+'.wav';document.body.append(a);a.click();a.remove()};
+$('pdf').onclick=()=>{
+  const pdf=new jspdf.jsPDF({unit:'mm',format:'a4'});
+  pages.forEach((c,i)=>{if(i)pdf.addPage();pdf.addImage(c.toDataURL('image/jpeg',.92),'JPEG',0,0,210,297)});
+  pdf.save(name+'.pdf');
+};
+$('line').hidden=!/ Line\//.test(navigator.userAgent);
+if(location.protocol.startsWith('http')&&window.QRCode){
+  $('share').hidden=false;
+  // openExternalBrowser=1 讓 LINE 改用外部瀏覽器開啟，下載才不會被擋
+  new QRCode($('qr'),{text:location.origin+location.pathname+'?openExternalBrowser=1',width:600,height:600});
+}
+</script>
+</body>
+</html>
